@@ -33,6 +33,25 @@
         do (setf (aref buffer i) (logxor (aref buffer i) #xff)))
   buffer)
 
+;;; READ-SEQUENCE on a tls-stream blocks until the buffer is full or the
+;;; connection closes, but the runner sends one message and then waits for
+;;; the shim's echo.  Block only for the first byte, then take what has
+;;; already arrived.
+(defun read-available (buffer stream)
+  "Read into BUFFER the bytes STREAM has ready, waiting only for the first.
+   Return the number of bytes read, 0 at end of file."
+  (let ((byte (read-byte stream nil nil)))
+    (if (null byte)
+        0
+        (let ((pos 1))
+          (setf (aref buffer 0) byte)
+          (loop while (and (< pos (length buffer)) (listen stream))
+                do (let ((b (read-byte stream nil nil)))
+                     (unless b (loop-finish))
+                     (setf (aref buffer pos) b)
+                     (incf pos)))
+          pos))))
+
 ;;;; Configuration Structure
 (defstruct shim-config
   "Configuration parsed from command-line arguments."
@@ -558,9 +577,9 @@
               (write-sequence (babel:string-to-octets "hello") tls-stream)
               (force-output tls-stream)
               (let ((buf (make-array 32768 :element-type '(unsigned-byte 8))))
-                (read-sequence buf tls-stream)))
+                (read-available buf tls-stream)))
             (let ((buf (make-array 32768 :element-type '(unsigned-byte 8))))
-              (let ((n (read-sequence buf tls-stream)))
+              (let ((n (read-available buf tls-stream)))
                 (when (> n 0)
                   (invert-bytes! buf n)
                   (write-sequence buf tls-stream :end n)
@@ -636,10 +655,10 @@
               (write-sequence (babel:string-to-octets "hello") tls-stream)
               (force-output tls-stream)
               (let ((buf (make-array 32768 :element-type '(unsigned-byte 8))))
-                (read-sequence buf tls-stream)))
+                (read-available buf tls-stream)))
             (progn
               (let ((buf (make-array 32768 :element-type '(unsigned-byte 8))))
-                (let ((n (read-sequence buf tls-stream)))
+                (let ((n (read-available buf tls-stream)))
                   (when (> n 0)
                     (invert-bytes! buf n)
                     (write-sequence buf tls-stream :end n)
