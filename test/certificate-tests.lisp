@@ -403,26 +403,15 @@ genuinely valid chain."
 
 (test crl-distribution-points-parsing
   "Test parsing CRL Distribution Points extension from a certificate"
-  ;; Google certificates have CDP extension
-  (let* ((socket (usocket:socket-connect "google.com" 443 :element-type '(unsigned-byte 8)))
-         (tls nil))
-    (unwind-protect
-        (progn
-          (setf tls (pure-tls:make-tls-client-stream
-                     (usocket:socket-stream socket)
-                     :sni-hostname "google.com"
-                     :verify pure-tls:+verify-none+))
-          (let* ((hs (pure-tls::tls-stream-handshake tls))
-                 (chain (pure-tls::client-handshake-peer-certificate-chain hs))
-                 (cert (first chain))
-                 (cdp (pure-tls::certificate-crl-distribution-points cert)))
-            (is (not (null cdp)) "Google certificate should have CRL Distribution Points")
-            (is (every (lambda (uri) (stringp uri)) cdp)
-                "CDP URIs should be strings")
-            (is (some (lambda (uri) (search "http" uri)) cdp)
-                "At least one CDP URI should be HTTP")))
-      (when tls (close tls))
-      (usocket:socket-close socket))))
+  ;; A bundled DigiCert-issued leaf with two CDP URIs, so the offline suite
+  ;; needs no network
+  (let* ((cert (pure-tls:parse-certificate-from-file
+                (test-cert-path "wildcard-incomplete-chain.pem")))
+         (cdp (pure-tls::certificate-crl-distribution-points cert)))
+    (is (equal '("http://crl3.digicert.com/ssca-sha2-g6.crl"
+                 "http://crl4.digicert.com/ssca-sha2-g6.crl")
+               cdp)
+        "Should return both CDP URIs in certificate order")))
 
 ;;;; Test Runner
 
