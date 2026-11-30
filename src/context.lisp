@@ -476,10 +476,13 @@ rewritten in place, as rotating a root may do."
     (when (and cert-dir (probe-file cert-dir))
       (return-from load-system-trust-store
         (make-trust-store-from-sources nil cert-dir))))
-  ;; 3. Platform-specific paths
-  (if (windows-p)
-      (load-windows-trust-store)
-      (load-unix-trust-store)))
+  ;; 3. Platform-specific paths.  Copy rather than flag the store: it may be
+  ;; the cached one an explicit :ca-file naming the same bundle also gets.
+  (let ((store (copy-trust-store (if (windows-p)
+                                     (load-windows-trust-store)
+                                     (load-unix-trust-store)))))
+    (setf (trust-store-platform-default-p store) t)
+    store))
 
 (defun load-unix-trust-store ()
   "Load trust store from Unix/macOS default locations."

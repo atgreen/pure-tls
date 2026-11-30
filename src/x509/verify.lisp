@@ -982,8 +982,29 @@ TRUST-ANCHOR-MODE controls how trusted-roots interact with system store:
 ;;;; Trust Store
 
 (defstruct trust-store
-  "A collection of trusted CA certificates."
-  (certificates nil :type list))
+  "A collection of trusted CA certificates.
+   PLATFORM-DEFAULT-P is true for a store LOAD-SYSTEM-TRUST-STORE found at one
+   of the platform's default bundle locations, as opposed to one the caller
+   named (:ca-file, :ca-directory, SSL_CERT_FILE, SSL_CERT_DIR)."
+  (certificates nil :type list)
+  (platform-default-p nil :type boolean))
+
+(defun native-trust-anchor-mode (trust-store)
+  "The TRUST-ANCHOR-MODE to verify a peer against TRUST-STORE with.
+
+A platform-default store is only a stand-in for the OS trust store, and a stale
+one: macOS's /etc/ssl/cert.pem is a fixed list that trails the Keychain.  Under
+:replace the native verifier is told to trust that list and nothing else, so a
+chain to a root the OS trusts but the bundle lacks fails.  When a native
+verifier will run, such a store is therefore passed with :extend, letting the
+OS anchors count too.  The pure-Lisp path has no other anchors to extend to,
+and a store the caller named is a deliberate restriction, so both keep
+:replace."
+  (if (and trust-store
+           (trust-store-platform-default-p trust-store)
+           (or *use-macos-keychain* *use-windows-certificate-store*))
+      :extend
+      :replace))
 
 (defun trust-store-directory-files (path)
   "The certificate files in the directory PATH, *.pem then *.crt, as true

@@ -24,20 +24,34 @@
 
 (in-suite trust-store-tests)
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  #+sbcl (ignore-errors (require :sb-posix)))
+
+(defun set-environment-variable (name value)
+  "Set NAME to VALUE in the environment, or unset NAME when VALUE is NIL.
+
+(SETF UIOP:GETENV) with a NIL value unsets the variable on recent UIOP, but
+the 3.3.1 bundled with SBCL hands NIL straight to setenv(3) and type-errors.
+Where SB-POSIX has UNSETENV (looked up at run time, so this file still loads
+on any implementation and on SBCL builds without it), use that; elsewhere
+trust UIOP."
+  (if value
+      (setf (uiop:getenv name) value)
+      (let ((unsetenv (let ((package (find-package '#:sb-posix)))
+                        (when package (find-symbol "UNSETENV" package)))))
+        (if unsetenv
+            (funcall unsetenv name)
+            (setf (uiop:getenv name) nil)))))
+
 (defmacro with-ssl-cert-file ((path) &body body)
   "Run BODY with the SSL_CERT_FILE environment variable bound to PATH,
-restoring the previous value afterwards.
-
-Uses (SETF UIOP:GETENV) rather than SB-POSIX so this file loads on any
-implementation ASDF supports: UIOP's setf expander already unsets the variable
-when the new value is NIL, which is exactly what restoring an absent
-SSL_CERT_FILE needs."
+restoring (or re-unsetting) the previous value afterwards."
   (let ((old (gensym)) (p (gensym)))
     `(let ((,old (uiop:getenv "SSL_CERT_FILE"))
            (,p (namestring ,path)))
        (unwind-protect
-            (progn (setf (uiop:getenv "SSL_CERT_FILE") ,p) ,@body)
-         (setf (uiop:getenv "SSL_CERT_FILE") ,old)))))
+            (progn (set-environment-variable "SSL_CERT_FILE" ,p) ,@body)
+         (set-environment-variable "SSL_CERT_FILE" ,old)))))
 
 (defun context-root-count (ctx)
   "Number of trusted roots loaded into CTX (0 when the trust store is NIL)."
@@ -160,12 +174,11 @@ until it holds some."
   "Call THUNK with each (NAME VALUE) of BINDINGS set in the environment, a
 NIL VALUE unsetting NAME, and restore the previous values afterwards.
 
-Uses (SETF UIOP:GETENV), as WITH-SSL-CERT-FILE does, rather than SB-POSIX, so
-this file loads on any implementation ASDF supports: UIOP's setf expander
-already unsets the variable when the new value is NIL."
+Goes through SET-ENVIRONMENT-VARIABLE, which knows how to unset on a UIOP
+whose setf expander cannot."
   (flet ((set-all (pairs)
            (loop for (name value) in pairs
-                 do (setf (uiop:getenv name) value))))
+                 do (set-environment-variable name value))))
     (let ((old (loop for (name) in bindings
                      collect (list name (uiop:getenv name)))))
       (unwind-protect (progn (set-all bindings) (funcall thunk))
@@ -242,3 +255,59 @@ store, holding the new certificate."
                             (test-cert-path "resumption-ca.pem"))))
                     (mapcar #'pure-tls::x509-certificate-raw-der
                             (pure-tls::trust-store-certificates b))))))))
+
+;;; GH #35: on macOS the auto-loaded /etc/ssl/cert.pem was handed to the
+;;; Keychain with :replace, i.e. as its only anchors, so a site whose root the
+;;; Keychain trusts but the bundle lacks failed with "certificate is not
+;;; trusted".  A store from the platform's default locations now goes to a
+;;; native verifier with :extend; a store the caller named keeps :replace.
+;;; The native verifiers exist only on macOS and Windows, but the anchor-mode
+;;; decision is plain Lisp, so binding the flag tests it on any host.
+
+(test platform-default-store-extends-native-anchors
+  "A store from the platform's default locations lets a native verifier use
+the OS anchors too."
+  (with-environment (("SSL_CERT_FILE" nil) ("SSL_CERT_DIR" nil))
+    (let ((store (pure-tls::load-system-trust-store)))
+      (is (pure-tls::trust-store-platform-default-p store))
+      (let ((pure-tls::*use-macos-keychain* t))
+        (is (eq :extend (pure-tls::native-trust-anchor-mode store))))
+      (let ((pure-tls::*use-windows-certificate-store* t))
+        (is (eq :extend (pure-tls::native-trust-anchor-mode store)))))))
+
+(test platform-default-store-replaces-without-native-verifier
+  "On the pure-Lisp path the platform-default store is the whole anchor set."
+  (with-environment (("SSL_CERT_FILE" nil) ("SSL_CERT_DIR" nil))
+    (let ((pure-tls::*use-macos-keychain* nil)
+          (pure-tls::*use-windows-certificate-store* nil))
+      (is (eq :replace (pure-tls::native-trust-anchor-mode
+                        (pure-tls::load-system-trust-store)))))))
+
+(test named-trust-stores-replace-native-anchors
+  "A store named by :ca-file or SSL_CERT_FILE restricts trust to itself, even
+under a native verifier."
+  (let ((pure-tls::*use-macos-keychain* t)
+        (pure-tls::*use-windows-certificate-store* t)
+        (fixture (namestring (test-cert-path "self-signed-valid.pem"))))
+    (is (eq :replace (pure-tls::native-trust-anchor-mode
+                      (pure-tls::tls-context-trust-store
+                       (pure-tls:make-tls-context :ca-file fixture)))))
+    (with-ssl-cert-file (fixture)
+      (is (eq :replace (pure-tls::native-trust-anchor-mode
+                        (pure-tls::load-system-trust-store)))))
+    (is (eq :replace (pure-tls::native-trust-anchor-mode nil)))))
+
+(test ca-file-naming-the-default-bundle-stays-exclusive
+  "Auto-loading the platform bundle does not mark the cached store an
+explicit :ca-file of the same bundle shares."
+  (with-environment (("SSL_CERT_FILE" nil) ("SSL_CERT_DIR" nil))
+    (let ((default (pure-tls::load-system-trust-store))
+          (bundle (find-if #'probe-file
+                           '("/etc/ssl/certs/ca-certificates.crt"
+                             "/etc/pki/tls/certs/ca-bundle.crt"
+                             "/etc/ssl/cert.pem"))))
+      (if (and bundle (pure-tls::trust-store-certificates default))
+          (let ((named (pure-tls::make-trust-store-from-sources bundle nil)))
+            (is (pure-tls::trust-store-platform-default-p default))
+            (is (not (pure-tls::trust-store-platform-default-p named))))
+          (skip "No platform CA bundle on this host")))))

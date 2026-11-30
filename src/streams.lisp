@@ -664,7 +664,8 @@ flat no matter how many records arrive."
                 (verify-certificate-chain chain trusted-roots
                                           :now (get-universal-time)
                                           :hostname hostname
-                                          :purpose :server-auth)))
+                                          :purpose :server-auth
+                                          :trust-anchor-mode (native-trust-anchor-mode trust-store))))
             ;; Record the verified identity when this full handshake proved it
             ;; under +verify-required+ (hostname supplied, hostname + chain
             ;; verified without error above).  A NewSessionTicket read later on
