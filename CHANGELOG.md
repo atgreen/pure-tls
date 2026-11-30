@@ -15,6 +15,12 @@ known limitations, references, and acknowledgements.
 
 ### Fixed
 
+- A certificate with a negative serial number is parsed instead of rejected
+  with a decode error. RFC 5280 4.1.2.2 forbids CAs from issuing one but asks
+  certificate users to handle it gracefully, and OpenSSL accepts it. On macOS
+  the EC-ACC root in `/etc/ssl/cert.pem` has such a serial, so every context
+  built from that file warned and left the root out of the trust store; peers
+  with a negative serial failed the handshake (GitHub #34).
 - `stream-read-sequence` on a `tls-stream` now blocks until the requested
   range is filled or the connection closes, per the gray-streams contract,
   instead of returning a short read as soon as the underlying socket was

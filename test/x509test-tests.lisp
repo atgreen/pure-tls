@@ -89,11 +89,12 @@
       "Should reject certificate with unrecognized critical extension")))
 
 (test x509test-xf-serial-negative
-  "Test rejection of certificate with negative serial number (RFC 5280 s4.1.2.2)"
-  (let ((cert-path (x509test-cert-path "xf-serial-negative.pem")))
-    (signals pure-tls:tls-decode-error
-      (pure-tls:parse-certificate-from-file cert-path)
-      "Should reject certificate with negative serial number")))
+  "Test acceptance of certificate with negative serial number (RFC 5280 s4.1.2.2
+asks certificate users to handle them gracefully; GitHub #34)"
+  (let* ((cert-path (x509test-cert-path "xf-serial-negative.pem"))
+         (cert (pure-tls:parse-certificate-from-file cert-path)))
+    (is (minusp (pure-tls::x509-certificate-serial-number cert))
+        "Should parse certificate and keep its negative serial number")))
 
 ;;;; Test Runner
 

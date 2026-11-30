@@ -134,12 +134,11 @@ Per DER (X.690): unused bits count must be 0-7 and padding bits must be zero."
         (setf (x509-certificate-version cert)
               (1+ (asn1-node-value version-node))))
       (incf idx))
-    ;; SerialNumber - RFC 5280 s4.1.2.2: must be positive
-    (let ((serial (asn1-node-value (nth idx children))))
-      (when (< serial 0)
-        (error 'tls-decode-error
-               :message "Certificate serial number must be positive (RFC 5280 s4.1.2.2)"))
-      (setf (x509-certificate-serial-number cert) serial))
+    ;; SerialNumber - RFC 5280 s4.1.2.2 requires CAs to issue positive
+    ;; serials but asks certificate users to handle negative or zero ones
+    ;; gracefully, so keep the value as read (GitHub #34)
+    (setf (x509-certificate-serial-number cert)
+          (asn1-node-value (nth idx children)))
     (incf idx)
     ;; Signature (AlgorithmIdentifier) - capture for validation
     (setf inner-sig-algorithm (parse-algorithm-identifier (nth idx children)))
