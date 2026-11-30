@@ -1660,7 +1660,8 @@
           (verify-certificate-chain chain trusted-roots
                                     :now (get-universal-time)
                                     :hostname verify-hostname
-                                    :purpose :server-auth))))
+                                    :purpose :server-auth
+                                    :trust-anchor-mode (native-trust-anchor-mode trust-store)))))
     (setf (client-handshake-state hs) :wait-finished)))
 
 ;;;; Finished Processing

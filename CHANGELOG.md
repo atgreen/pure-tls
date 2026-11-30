@@ -15,6 +15,16 @@ known limitations, references, and acknowledgements.
 
 ### Fixed
 
+- On macOS with `*use-macos-keychain*` enabled (the default), a verifying
+  client now uses the system's trust anchors. The auto-loaded system store,
+  `/etc/ssl/cert.pem`, was handed to the Keychain as its only anchors, and
+  that bundle trails what the Keychain trusts, so a site macOS and curl accept
+  could fail with "certificate is not trusted" (GitHub #35). A trust store
+  found at the platform's default bundle locations now goes to the native
+  verifier with `:trust-anchor-mode :extend`, so the OS anchors count too. The
+  Windows certificate-store path gets the same treatment. A store the caller
+  named with `:ca-file`, `:ca-directory`, `SSL_CERT_FILE` or `SSL_CERT_DIR`
+  still restricts trust to itself, and the pure-Lisp verifier is unchanged.
 - `stream-read-sequence` on a `tls-stream` now blocks until the requested
   range is filled or the connection closes, per the gray-streams contract,
   instead of returning a short read as soon as the underlying socket was
