@@ -4,14 +4,136 @@
 ;;;
 ;;; Copyright (C) 2026 Anthony Green <green@moxielogic.com>
 ;;;
-;;; Tests for ML-DSA-65 (FIPS 204) post-quantum digital signatures.
+;;; Tests for ML-DSA-44/65/87 (FIPS 204) post-quantum digital signatures.
 
 (in-package #:pure-tls/test)
 
 (def-suite ml-dsa-tests
-  :description "Tests for ML-DSA-65 post-quantum signatures")
+  :description "Tests for ML-DSA (FIPS 204) post-quantum signatures")
 
 (in-suite ml-dsa-tests)
+
+;;;; FIPS 204 Known-Answer Tests (NIST ACVP)
+;;;;
+;;;; Before these existed the suite only checked that sign and verify agreed
+;;;; with each other, which they did while both deviated from FIPS 204 in the
+;;;; same ways: no signature produced elsewhere verified here, and none
+;;;; produced here verified elsewhere.  These vectors pin the implementation
+;;;; to the standard for every parameter set and interface.
+
+(defun ml-dsa-acvp-vectors ()
+  (with-open-file (in (asdf:system-relative-pathname
+                       :pure-tls/test "test/ml-dsa/acvp-subset.sexp"))
+    (let ((*read-eval* nil))
+      (read in))))
+
+(defun ml-dsa-hex (string)
+  (ironclad:hex-string-to-byte-array string))
+
+(defun ml-dsa-sha256-hex (bytes)
+  (ironclad:byte-array-to-hex-string (ironclad:digest-sequence :sha256 bytes)))
+
+(defun ml-dsa-test-params (ps)
+  (ecase ps
+    (44 pure-tls::*ml-dsa-44*)
+    (65 pure-tls::*ml-dsa-65*)
+    (87 pure-tls::*ml-dsa-87*)))
+
+(test ml-dsa-acvp-keygen
+  "ML-DSA.KeyGen_internal matches NIST ACVP keyGen vectors."
+  (dolist (v (ml-dsa-acvp-vectors))
+    (when (eq (getf v :kind) :keygen)
+      (multiple-value-bind (pk sk)
+          (pure-tls::ml-dsa-keygen (ml-dsa-test-params (getf v :ps))
+                                   (ml-dsa-hex (getf v :seed)))
+        (is (string-equal (ml-dsa-sha256-hex pk) (getf v :pk-sha256))
+            "ML-DSA-~D keyGen tc ~D: public key" (getf v :ps) (getf v :tc))
+        (is (string-equal (ml-dsa-sha256-hex sk) (getf v :sk-sha256))
+            "ML-DSA-~D keyGen tc ~D: secret key" (getf v :ps) (getf v :tc))))))
+
+(test ml-dsa-acvp-siggen
+  "ML-DSA signing matches NIST ACVP sigGen vectors (deterministic and hedged;
+external, internal and external-mu interfaces)."
+  (dolist (v (ml-dsa-acvp-vectors))
+    (when (eq (getf v :kind) :siggen)
+      (let* ((params (ml-dsa-test-params (getf v :ps)))
+             (sk (ml-dsa-hex (getf v :sk)))
+             (rnd (ml-dsa-hex (getf v :rnd)))
+             (sig (ecase (getf v :iface)
+                    (:external
+                     (pure-tls::ml-dsa-sign params sk (ml-dsa-hex (getf v :msg))
+                                            :context (ml-dsa-hex (getf v :ctx))
+                                            :randomizer rnd))
+                    (:internal
+                     (pure-tls::ml-dsa-sign-internal params sk (ml-dsa-hex (getf v :msg)) rnd))
+                    (:mu
+                     (pure-tls::ml-dsa-sign-internal params sk nil rnd
+                                                     :mu (ml-dsa-hex (getf v :mu)))))))
+        (is (and sig (string-equal (ml-dsa-sha256-hex sig) (getf v :sig-sha256)))
+            "ML-DSA-~D sigGen ~A tc ~D" (getf v :ps) (getf v :iface) (getf v :tc))))))
+
+(test ml-dsa-acvp-sigver
+  "ML-DSA verification matches NIST ACVP sigVer vectors, accepting the valid
+signatures and rejecting each kind of modification."
+  (dolist (v (ml-dsa-acvp-vectors))
+    (when (eq (getf v :kind) :sigver)
+      (let* ((params (ml-dsa-test-params (getf v :ps)))
+             (pk (ml-dsa-hex (getf v :pk)))
+             (sig (ml-dsa-hex (getf v :sig)))
+             (result (ecase (getf v :iface)
+                       (:external
+                        (pure-tls::ml-dsa-verify params pk (ml-dsa-hex (getf v :msg)) sig
+                                                 :context (ml-dsa-hex (getf v :ctx))))
+                       (:internal
+                        (pure-tls::ml-dsa-verify-internal params pk (ml-dsa-hex (getf v :msg)) sig))
+                       (:mu
+                        (pure-tls::ml-dsa-verify-internal params pk nil sig
+                                                          :mu (ml-dsa-hex (getf v :mu)))))))
+        (is (eq (and result t) (getf v :pass))
+            "ML-DSA-~D sigVer ~A tc ~D (~A)"
+            (getf v :ps) (getf v :iface) (getf v :tc) (getf v :reason))))))
+
+;;;; Parameter sets
+
+(test ml-dsa-parameter-set-sizes
+  "Derived encoding sizes match FIPS 204 Table 2."
+  (loop for (params pk sk sig) in (list (list pure-tls::*ml-dsa-44* 1312 2560 2420)
+                                        (list pure-tls::*ml-dsa-65* 1952 4032 3309)
+                                        (list pure-tls::*ml-dsa-87* 2592 4896 4627))
+        do (is (= (pure-tls::ml-dsa-params-pk-size params) pk))
+           (is (= (pure-tls::ml-dsa-params-sk-size params) sk))
+           (is (= (pure-tls::ml-dsa-params-sig-size params) sig))))
+
+(test ml-dsa-44-and-87-roundtrip
+  "ML-DSA-44 and ML-DSA-87 sign/verify round trip with the empty-context
+wrappers, and reject a signature under the wrong parameter set."
+  (let ((seed (make-array 32 :element-type '(unsigned-byte 8) :initial-element 7))
+        (msg (pure-tls::string-to-octets "Merkle tree cosignature")))
+    (multiple-value-bind (pk sk) (pure-tls::ml-dsa-44-keygen seed)
+      (is (= (length pk) 1312))
+      (let ((sig (pure-tls::ml-dsa-44-sign sk msg)))
+        (is (= (length sig) 2420))
+        (is-true (pure-tls::ml-dsa-44-verify pk msg sig))
+        (is-false (pure-tls::ml-dsa-65-verify pk msg sig))))
+    (multiple-value-bind (pk sk) (pure-tls::ml-dsa-87-keygen seed)
+      (is (= (length pk) 2592))
+      (let ((sig (pure-tls::ml-dsa-87-sign sk msg)))
+        (is (= (length sig) 4627))
+        (is-true (pure-tls::ml-dsa-87-verify pk msg sig))))))
+
+(test ml-dsa-context-separates-signatures
+  "A signature made under one context string does not verify under another,
+nor under the empty context the TLS and X.509 wrappers use."
+  (let ((seed (make-array 32 :element-type '(unsigned-byte 8) :initial-element 9))
+        (msg (pure-tls::string-to-octets "message"))
+        (ctx (pure-tls::string-to-octets "ctx")))
+    (multiple-value-bind (pk sk) (pure-tls::ml-dsa-44-keygen seed)
+      (let ((sig (pure-tls::ml-dsa-sign pure-tls::*ml-dsa-44* sk msg :context ctx)))
+        (is-true (pure-tls::ml-dsa-verify pure-tls::*ml-dsa-44* pk msg sig :context ctx))
+        (is-false (pure-tls::ml-dsa-44-verify pk msg sig))
+        (is-false (pure-tls::ml-dsa-verify
+                   pure-tls::*ml-dsa-44* pk msg sig
+                   :context (pure-tls::string-to-octets "ctY")))))))
 
 ;;;; ML-DSA-65 Key Generation Tests
 
@@ -349,6 +471,33 @@
   "Test ML-DSA-65 is in supported signature algorithms"
   (is (member pure-tls::+sig-mldsa65+ (pure-tls::supported-signature-algorithms-tls13))
       "ML-DSA-65 should be in supported signature algorithms list"))
+
+(test ml-dsa-44-and-87-tls-integration
+  "ML-DSA-44 and ML-DSA-87 are advertised, selected for their raw secret
+keys, and accepted by certificate signature verification."
+  (dolist (alg (list pure-tls::+sig-mldsa44+ pure-tls::+sig-mldsa65+ pure-tls::+sig-mldsa87+))
+    (is (member alg (pure-tls::supported-signature-algorithms-tls13))))
+  (let ((seed (make-array 32 :element-type '(unsigned-byte 8) :initial-element 3))
+        (tbs (pure-tls::string-to-octets "not really a TBSCertificate")))
+    (loop for (keygen sign alg code) in
+          (list (list #'pure-tls::ml-dsa-44-keygen #'pure-tls::ml-dsa-44-sign
+                      :mldsa44 pure-tls::+sig-mldsa44+)
+                (list #'pure-tls::ml-dsa-87-keygen #'pure-tls::ml-dsa-87-sign
+                      :mldsa87 pure-tls::+sig-mldsa87+))
+          do (multiple-value-bind (pk sk) (funcall keygen seed)
+               (is (equal (pure-tls::signature-algorithms-for-private-key sk)
+                          (list code)))
+               (let ((cert (pure-tls::make-x509-certificate
+                            :tbs-raw tbs :signature (funcall sign sk tbs)
+                            :signature-algorithm alg))
+                     (issuer (pure-tls::make-x509-certificate
+                              :subject-public-key-info (list :algorithm alg :public-key pk)))
+                     (wrong-issuer (pure-tls::make-x509-certificate
+                                    :subject-public-key-info (list :algorithm :mldsa65
+                                                                   :public-key pk))))
+                 (is-true (pure-tls::verify-certificate-signature cert issuer))
+                 (is-false (pure-tls::verify-certificate-signature cert wrong-issuer)
+                           "An issuer key of another parameter set must not verify"))))))
 
 ;;;; Test Runner
 

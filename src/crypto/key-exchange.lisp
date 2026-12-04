@@ -343,7 +343,9 @@ X25519MLKEM768 is preferred for post-quantum security.")
         +sig-ed25519+
         +sig-ed448+
         ;; Post-quantum signatures (FIPS 204)
-        +sig-mldsa65+))
+        +sig-mldsa44+
+        +sig-mldsa65+
+        +sig-mldsa87+))
 
 (defun signature-algorithm-name (sig-alg)
   "Return the human-readable name for a signature algorithm."
