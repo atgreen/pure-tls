@@ -836,9 +836,12 @@ anchor DER does not capture."
           ((member algorithm '(:ed448))
            (let ((public-key (ironclad:make-public-key :ed448 :y public-key-bytes)))
              (ironclad:verify-signature public-key tbs signature)))
-          ;; ML-DSA-65 post-quantum signatures
-          ((member algorithm '(:mldsa65))
-           (ml-dsa-65-verify public-key-bytes tbs signature))
+          ;; ML-DSA post-quantum signatures (FIPS 204, empty context).  The
+          ;; issuer key must be of the same parameter set as the signature.
+          ((member algorithm '(:mldsa44 :mldsa65 :mldsa87))
+           (and (eql key-algorithm algorithm)
+                (ml-dsa-verify (ml-dsa-params-for-algorithm algorithm)
+                               public-key-bytes tbs signature)))
           (t
            (warn "Unknown certificate signature algorithm: ~A" algorithm)
            ;; Return NIL for unknown algorithms to indicate verification failure

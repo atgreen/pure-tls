@@ -1164,7 +1164,7 @@
     ((eql key-algorithm :ed25519) :ed25519)
     ((eql key-algorithm :ed448) :ed448)
     ;; ML-DSA post-quantum signatures
-    ((eql key-algorithm :mldsa65) :mldsa65)
+    ((member key-algorithm '(:mldsa44 :mldsa65 :mldsa87)) key-algorithm)
     (t :unknown)))
 
 (defun signature-key-type-from-private-key (private-key)
@@ -1177,10 +1177,14 @@
       ((subtypep key-type 'ironclad::secp521r1-private-key) :ecdsa-p521)
       ((subtypep key-type 'ironclad::ed25519-private-key) :ed25519)
       ((subtypep key-type 'ironclad::ed448-private-key) :ed448)
-      ;; ML-DSA-65 secret key is 4032 bytes raw
-      ((and (typep private-key '(simple-array (unsigned-byte 8) (*)))
-            (= (length private-key) 4032))
-       :mldsa65)
+      ;; ML-DSA secret keys are raw FIPS 204 encodings, identified by length:
+      ;; 2560 (ML-DSA-44), 4032 (ML-DSA-65), 4896 (ML-DSA-87).
+      ((typep private-key '(simple-array (unsigned-byte 8) (*)))
+       (case (length private-key)
+         (2560 :mldsa44)
+         (4032 :mldsa65)
+         (4896 :mldsa87)
+         (t :unknown)))
       (t :unknown))))
 
 (defun signature-required-key-type (sig-type)
@@ -1190,7 +1194,9 @@
     (:ecdsa :ecdsa)
     (:ed25519 :ed25519)
     (:ed448 :ed448)
+    (:mldsa44 :mldsa44)
     (:mldsa65 :mldsa65)
+    (:mldsa87 :mldsa87)
     (otherwise :unknown)))
 
 (defun signature-algorithm-allowed-p (algorithm)
@@ -1212,7 +1218,9 @@
     (:ecdsa-p521 (list +sig-ecdsa-secp521r1-sha512+))
     (:ed25519 (list +sig-ed25519+))
     (:ed448 (list +sig-ed448+))
+    (:mldsa44 (list +sig-mldsa44+))
     (:mldsa65 (list +sig-mldsa65+))
+    (:mldsa87 (list +sig-mldsa87+))
     (otherwise nil)))
 
 (defun select-signature-algorithm-for-key (private-key peer-algorithms)
@@ -1296,9 +1304,10 @@
         ;; Ed448 (handles its own hashing internally)
         ((eql sig-type :ed448)
          (verify-ed448-signature public-key-bytes content signature))
-        ;; ML-DSA-65 post-quantum signatures (handles its own hashing internally)
-        ((eql sig-type :mldsa65)
-         (verify-mldsa65-signature public-key-bytes content signature))
+        ;; ML-DSA post-quantum signatures (handles its own hashing internally)
+        ((member sig-type '(:mldsa44 :mldsa65 :mldsa87))
+         (verify-mldsa-signature (ml-dsa-params-for-algorithm sig-type)
+                                 public-key-bytes content signature))
         (t
          (error 'tls-handshake-error
                 :message (format nil "Unsupported signature type: ~A" sig-type)))))))
@@ -1324,7 +1333,9 @@
     (#.+sig-ed25519+ (values nil :ed25519))
     (#.+sig-ed448+ (values nil :ed448))
     ;; ML-DSA post-quantum signatures (hash internally via SHAKE256)
+    (#.+sig-mldsa44+ (values nil :mldsa44))
     (#.+sig-mldsa65+ (values nil :mldsa65))
+    (#.+sig-mldsa87+ (values nil :mldsa87))
     (otherwise (values nil nil))))
 
 (defun verify-rsa-pss-signature (public-key-der content signature hash-algo)
@@ -1411,10 +1422,11 @@
       (error 'tls-handshake-error
              :message ":BAD_SIGNATURE:"))))
 
-(defun verify-mldsa65-signature (public-key-der content signature)
-  "Verify an ML-DSA-65 post-quantum signature."
+(defun verify-mldsa-signature (params public-key-der content signature)
+  "Verify an ML-DSA post-quantum signature (FIPS 204, empty context) with
+the parameter set PARAMS."
   (handler-case
-      (unless (ml-dsa-65-verify public-key-der content signature)
+      (unless (ml-dsa-verify params public-key-der content signature)
         (error 'tls-handshake-error
                :message ":BAD_SIGNATURE:"))
     (error (e)
@@ -1494,10 +1506,10 @@
         ;; Ed448 signatures
         ((eql sig-type :ed448)
          (ironclad:sign-message private-key content))
-        ;; ML-DSA-65 post-quantum signatures
-        ;; For ML-DSA, private-key should be the raw 4032-byte secret key
-        ((eql sig-type :mldsa65)
-         (ml-dsa-65-sign private-key content))
+        ;; ML-DSA post-quantum signatures.  PRIVATE-KEY is the raw FIPS 204
+        ;; secret key (see SIGNATURE-KEY-TYPE-FROM-PRIVATE-KEY).
+        ((member sig-type '(:mldsa44 :mldsa65 :mldsa87))
+         (ml-dsa-sign (ml-dsa-params-for-algorithm sig-type) private-key content))
         (t
          (error 'tls-handshake-error
                 :message (format nil "Unsupported signature type: ~A" sig-type)))))))
